@@ -1,0 +1,2 @@
+go build -o lol main.go
+./lol "${@}"

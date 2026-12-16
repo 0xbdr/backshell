@@ -1,0 +1,11 @@
+conn.Write([]byte("\n$"))
+									line, _, err := reader.ReadLine()
+									if err != nil {
+										if err == io.EOF {
+											break
+										} else {
+											conn.Write([]byte("\nrandom error i guess not an EOF thought" + err.Error() + "\n were closing the shell"))
+										}
+									}
+									in.Write(line)
+									in.Write([]byte("\n"))
