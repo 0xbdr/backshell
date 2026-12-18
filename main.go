@@ -164,26 +164,3 @@ func handleConnection(conn net.Conn) {
 	}
 
 }
-
-func main() {
-	//ts mst be a reverse shell
-	listener, err := net.Listen("tcp", ":27020")
-	if err != nil {
-		fmt.Println("listen:", err)
-		return
-	}
-	defer listener.Close()
-	fmt.Println("listning on :27020")
-
-	for {
-		conn, err := listener.Accept()
-		fmt.Println(conn.LocalAddr().String())
-		fmt.Println(conn.LocalAddr().String())
-		//fmt.Println(err)
-		if err != nil {
-			fmt.Println("accept:", err)
-			continue
-		}
-		go handleConnection(conn)
-	}
-}
