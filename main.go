@@ -164,3 +164,18 @@ func handleConnection(conn net.Conn) {
 	}
 
 }
+func main() {
+	ln, err := net.Listen("tcp", ":1337")
+	check(err)
+	defer ln.Close()
+	println("listening on port 1337")
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			println(err)
+			continue
+		}
+		go handleConnection(conn)
+	}
+
+}
