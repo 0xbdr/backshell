@@ -165,17 +165,50 @@ func handleConnection(conn net.Conn) {
 
 }
 func main() {
-	ln, err := net.Listen("tcp", ":1337")
-	check(err)
-	defer ln.Close()
-	println("listening on port 1337")
-	for {
-		conn, err := ln.Accept()
+	//we testin here gng
+	if runtime.GOOS != "windows" {
+		nmcli := exec.Command("nmcli", "radio", "wifi", "on")
+		out, err := nmcli.Output()
 		if err != nil {
 			println(err)
-			continue
 		}
-		go handleConnection(conn)
+		fmt.Println("out : " + string(out))
+
+		nmcli.Wait()
+		cmd := exec.Command("nmcli", "device", "wifi", "list")
+		out, err = cmd.Output()
+		if err != nil {
+			println(err)
+		}
+		list := string(out)
+		fmt.Println("out : " + list)
+		cmd.Wait()
+		if list != "" && strings.Contains(list, "starlinkNode") {
+			connect := exec.Command("nmcli", "device", "wifi", "connect", "starlinkNode")
+			connected, er := connect.Output()
+			if er != nil {
+				fmt.Println(er)
+			}
+			out, err := nmcli.Output()
+			if err != nil {
+				println(err)
+			}
+			fmt.Println("out : " + string(out))
+
+			nmcli.Wait()
+		}
+		ln, err := net.Listen("tcp", ":1337")
+		check(err)
+		defer ln.Close()
+		println("listening on port 1337")
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				println(err)
+				continue
+			}
+			go handleConnection(conn)
+		}
 	}
 
 }
