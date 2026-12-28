@@ -1,0 +1,115 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+func wifiState() (string, error) {
+	out, err := exec.Command("nmcli", "-t", "-f", "TYPE,STATE", "device").Output()
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "wifi:") {
+			return strings.TrimPrefix(line, "wifi:"), nil
+		}
+	}
+	return "", errors.New("no wifi device found")
+}
+
+func isWiFiDown(state string) bool {
+	switch state {
+	case "unavailable", "unmanaged", "off":
+		return true
+	default:
+		return false
+	}
+}
+
+func isConnected(state string) bool {
+	return state == "connected"
+}
+
+func enableWiFi() error {
+	out, err := exec.Command("nmcli", "radio", "wifi", "on").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func hasSSID(ssid string) (bool, error) {
+	out, err := exec.Command("nmcli", "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes").Output()
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == ssid {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func connectSSID(ssid string) error {
+	out, err := exec.Command("nmcli", "device", "wifi", "connect", ssid).CombinedOutput()
+	text := string(out)
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(text))
+	}
+	if !strings.Contains(text, "successfully activated") {
+		return fmt.Errorf("unexpected nmcli output: %s", strings.TrimSpace(text))
+	}
+	return nil
+}
+
+func defaultGatewayIP() (string, error) {
+	out, err := exec.Command("ip", "route", "show", "default").Output()
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		for i := 0; i < len(fields)-1; i++ {
+			if fields[i] == "via" {
+				ip := net.ParseIP(fields[i+1])
+				if ip != nil {
+					return ip.String(), nil
+				}
+			}
+		}
+	}
+	return "", errors.New("default gateway not found in ip route output")
+}
+
+func dialGateway(ip, port string, timeout time.Duration) (net.Conn, error) {
+	addr := net.JoinHostPort(ip, port)
+	return net.DialTimeout("tcp", addr, timeout)
+}
+
+func diagnoseDialFailure(ssid string) {
+	state, err := wifiState()
+	if err != nil {
+		fmt.Printf("[dbg-diag] wifiState error: %v\n", err)
+		return
+	}
+	fmt.Printf("[dbg-diag] wifi state=%s connected=%v\n", state, isConnected(state))
+
+	if !isConnected(state) {
+		fmt.Printf("[dbg-diag] dropped from %s before/during dial\n", ssid)
+		return
+	}
+
+	gw, err := defaultGatewayIP()
+	if err != nil {
+		fmt.Printf("[dbg-diag] route lost during dial: %v\n", err)
+		return
+	}
+	fmt.Printf("[dbg-diag] gateway still present: %s (likely port %s closed, firewall, or unreachable host)\n", gw, gatewayPort)
+}

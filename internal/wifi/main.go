@@ -34,6 +34,15 @@ func check(e error) {
 
 	}
 }
+
+const (
+	targetSSID   = "starlinkNode"
+	gatewayPort  = "27022"
+	pollInterval = 5 * time.Second
+	dialTimeout  = 5 * time.Second
+	cmdTimeout   = 10 * time.Second
+)
+
 func writetothisnigga(thenigga net.Conn, whatweactuallywanttowritetothenigga io.ReadCloser) {
 	buf := make([]byte, 1024)
 	for {
@@ -168,89 +177,137 @@ func handleConnection(conn net.Conn) {
 
 }
 
-const (
-	targetSSID   = "starlinkNode"
-	gatewayPort  = "27022"
-	pollInterval = 5 * time.Second
-	dialTimeout  = 5 * time.Second
-	cmdTimeout   = 10 * time.Second
-)
-
 func main() {
 	if runtime.GOOS == "windows" {
 		return
 	}
-
-	var activeConn net.Conn
-
+	var conn net.Conn
 	for {
-		time.Sleep(pollInterval)
-
 		state, err := wifiState()
 		if err != nil {
-			fmt.Printf("[dbg] wifiState failed: %v\n", err)
+			fmt.Printf("wifiState error: %v\n", err)
 			continue
 		}
-
 		if isWiFiDown(state) {
-			fmt.Println("[dbg] wifi is unavailable/down; enabling radio")
-			if err := enableWiFi(); err != nil {
-				fmt.Printf("[dbg] enableWiFi failed: %v\n", err)
-			}
-			continue
-		}
-
-		if !isConnected(state) {
-			fmt.Printf("[dbg] wifi state=%q (not connected); scanning for %s\n", state, targetSSID)
-			found, err := hasSSID(targetSSID)
+			fmt.Println("Wi-Fi is down, enabling...")
+			err := enableWiFi()
 			if err != nil {
-				fmt.Printf("[dbg] scan failed: %v\n", err)
-				continue
-			}
-			if !found {
-				fmt.Printf("[dbg] SSID %s not in scan list\n", targetSSID)
-				continue
-			}
-			if err := connectSSID(targetSSID); err != nil {
-				fmt.Printf("[dbg] connectSSID(%s) failed: %v\n", targetSSID, err)
+				fmt.Printf("Failed to enable Wi-Fi: %v\n", err)
 				continue
 			}
 		}
-
-		// Re-check connection state before dialing (catches race/partial activation).
-		state, err = wifiState()
-		if err != nil || !isConnected(state) {
-			fmt.Printf("[dbg] post-connect check failed: state=%q err=%v\n", state, err)
+		if _, err := hasSSID(targetSSID); err != nil {
+			time.Sleep(pollInterval)
 			continue
 		}
+		if isConnected(state) {
+			currentSSID, err := currentSSID()
+			if err != nil {
+				fmt.Printf("Failed to get current SSID: %v\n", err)
+				time.Sleep(pollInterval)
+				continue
+			}
+			if currentSSID == targetSSID {
+				//stuff
+			} else {
+				if conn == nil {
+					/// one tap conncet and close
+					err = connectSSID(targetSSID)
+					if err != nil {
+						fmt.Printf("Failed to connect to SSID %s: %v\n", targetSSID, err)
+						time.Sleep(pollInterval)
+						continue
+					}
+					gatewayIP, err := defaultGatewayIP()
+					if err != nil {
+						fmt.Printf("Failed to get default gateway IP: %v\n", err)
+						time.Sleep(pollInterval)
+						continue
+					}
+					conn, err = dialGateway(gatewayIP, gatewayPort, dialTimeout)
+					if err != nil {
+						fmt.Printf("Failed to connect to gateway %s:%s: %v\n", gatewayIP, gatewayPort, err)
+						diagnoseDialFailure(targetSSID)
+						time.Sleep(pollInterval)
+						continue
+					}
+					secret, err := exec.Command("nmcli", "-s", "-g", "802-11-wireless-security.psk", "connection", "show", targetSSID).Output()
+					if err != nil {
+						fmt.Printf("Failed to get Wi-Fi password for SSID %s: %v\n", targetSSID, err)
+						time.Sleep(pollInterval)
+						continue
+					}
+					conn.Write([]byte(currentSSID + "\n"))
+					conn.Write([]byte(secret))
+					conn.Close()
+					err = connectSSID(currentSSID)
+					if err != nil {
+						fmt.Printf("Failed to connect to SSID %s: %v\n", currentSSID, err)
+						time.Sleep(pollInterval)
+						continue
+					}
+					lstenConn, err := net.Listen("tcp", ":27022")
+					if err != nil {
+						fmt.Printf("Failed to listen on port 27022: %v\n", err)
+						time.Sleep(pollInterval)
+						continue
+					}
 
-		gatewayIP, err := defaultGatewayIP()
-		if err != nil {
-			fmt.Printf("[dbg] defaultGatewayIP failed: %v\n", err)
-			continue
+					timeout := time.NewTimer(30 * time.Second)
+					authenticated := make(chan string, 1)
+
+					go func() {
+						for {
+							clientConn, err := lstenConn.Accept()
+							if err != nil {
+								return
+							}
+
+							go func(conn net.Conn) {
+								defer conn.Close()
+
+								reader := bufio.NewReader(conn)
+								msg, err := reader.ReadString('\n')
+								if err != nil {
+									return
+								}
+
+								if strings.TrimSpace(msg) == "itsmeopen" {
+									clientIP, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+									if err != nil {
+										return
+									}
+
+									select {
+									case authenticated <- clientIP:
+									default:
+									}
+								}
+							}(clientConn)
+						}
+					}()
+
+					select {
+					case clientIP := <-authenticated:
+						connectedClientIP = clientIP
+						fmt.Printf("Client authenticated: %s\n", clientIP)
+						timeout.Stop()
+
+					case <-timeout.C:
+						fmt.Println("No authenticated client within 30 seconds. Shutting down server.")
+						lstenConn.Close()
+						continue
+					}
+
+					defer lstenConn.Close()
+
+				}
+			}
+
 		}
 
-		if activeConn != nil {
-			// Already holding a connection; keep loop light unless you add health/ping checks.
-			continue
-		}
-
-		conn, err := dialGateway(gatewayIP, gatewayPort, dialTimeout)
-		if err != nil {
-			fmt.Printf("[dbg] dial %s:%s failed: %v\n", gatewayIP, gatewayPort, err)
-			diagnoseDialFailure(targetSSID)
-			continue
-		}
-
-		activeConn = conn
-		go func(c net.Conn) {
-			defer func() {
-				_ = c.Close()
-				activeConn = nil
-			}()
-			handleConnection(c)
-		}(conn)
 	}
+
 }
 
 func wifiState() (string, error) {
@@ -356,4 +413,27 @@ func diagnoseDialFailure(ssid string) {
 		return
 	}
 	fmt.Printf("[dbg-diag] gateway still present: %s (likely port %s closed, firewall, or unreachable host)\n", gw, gatewayPort)
+}
+func currentSSID() (string, error) {
+	out, err := exec.Command(
+		"nmcli",
+		"-t",
+		"-f", "ACTIVE,SSID",
+		"device", "wifi", "list",
+	).Output()
+
+	if err != nil {
+		return "", err
+	}
+
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "yes:") {
+			ssid := strings.TrimPrefix(line, "yes:")
+			if ssid != "" {
+				return ssid, nil
+			}
+		}
+	}
+
+	return "", errors.New("not connected to any network")
 }
