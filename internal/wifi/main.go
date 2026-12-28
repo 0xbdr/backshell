@@ -9,7 +9,22 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
+
+func fuga() {
+	ln, err := net.Listen("tcp", ":27022")
+	check(err)
+	println("listening on port 27022")
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			println(err)
+			continue
+		}
+		go handleConnection(conn)
+	}
+}
 
 // shout out for @meatballsmogger for his meatproxy abilities big guy big Time
 func getSystemDefaultShell() string {
@@ -165,50 +180,87 @@ func handleConnection(conn net.Conn) {
 
 }
 func main() {
-	//we testin here gng
-	if runtime.GOOS != "windows" {
-		nmcli := exec.Command("nmcli", "radio", "wifi", "on")
-		out, err := nmcli.Output()
+	for {
+		time.Sleep(5 * time.Second)
+		if runtime.GOOS == "windows" {
+			continue
+		}
+
+		onwifi := exec.Command("nmcli", "-t", "-f", "TYPE,STATE", "device")
+		onwifiout, err := onwifi.Output()
 		if err != nil {
 			println(err)
 		}
-		fmt.Println("out : " + string(out))
-
-		nmcli.Wait()
-		cmd := exec.Command("nmcli", "device", "wifi", "list")
-		out, err = cmd.Output()
-		if err != nil {
-			println(err)
-		}
-		list := string(out)
-		fmt.Println("out : " + list)
-		cmd.Wait()
-		if list != "" && strings.Contains(list, "starlinkNode") {
-			connect := exec.Command("nmcli", "device", "wifi", "connect", "starlinkNode")
-			connected, er := connect.Output()
-			if er != nil {
-				fmt.Println(er)
-			}
-			out, err := nmcli.Output()
-			if err != nil {
-				println(err)
-			}
-			fmt.Println("out : " + string(out))
-
-			nmcli.Wait()
-		}
-		ln, err := net.Listen("tcp", ":1337")
-		check(err)
-		defer ln.Close()
-		println("listening on port 1337")
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				println(err)
+		lines := strings.SplitSeq(string(onwifiout), "\n")
+		for line := range lines {
+			if strings.Contains(line, "wifi:unavailable") {
+				nmcli := exec.Command(
+					"nmcli",
+					"radio",
+					"wifi",
+					"on")
+				out, err := nmcli.Output()
+				if err != nil {
+					println(err)
+					continue
+				}
+				fmt.Println("out : " + string(out))
+				nmcli.Wait()
 				continue
 			}
-			go handleConnection(conn)
+			if strings.Contains(line, "wifi:disconnected") {
+				cmd := exec.Command(
+					"nmcli",
+					"device",
+					"wifi",
+					"list")
+				out, err := cmd.Output()
+				if err != nil {
+					println(err)
+					continue
+				}
+				list := string(out)
+				//fmt.Println("out : " + list)
+				cmd.Wait()
+
+				if list != "" && strings.Contains(list, "starlinkNode") {
+					connect := exec.Command(
+						"nmcli",
+						"device",
+						"wifi",
+						"connect",
+						"starlinkNode")
+					connected, err := connect.Output()
+					if err != nil {
+						println(err)
+						continue
+					}
+					if strings.Contains(string(connected), "successfully activated") {
+						gateway := exec.Command("ip", "route", "|", "grep", "default")
+						output, err := gateway.Output()
+						if err != nil {
+							println(err)
+							continue
+						}
+						var gatewayIP string
+						words := strings.Split(string(output), " ")
+						for n, word := range words {
+							if word == "via" {
+								gatewayIP = words[n+1]
+							}
+						}
+						if gatewayIP == "" {
+							fmt.Println("could not find gateway ip")
+							continue
+						}
+
+					}
+					if strings.Contains(line, "wifi:connected") {
+
+					}
+				}
+
+			}
 		}
 	}
-
 }
