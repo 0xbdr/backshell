@@ -183,6 +183,10 @@ func main() {
 	}
 	var conn net.Conn
 	for {
+		time.Sleep(pollInterval)
+		if conn != nil {
+			continue
+		}
 		state, err := wifiState()
 		if err != nil {
 			fmt.Printf("wifiState error: %v\n", err)
@@ -197,14 +201,12 @@ func main() {
 			}
 		}
 		if _, err := hasSSID(targetSSID); err != nil {
-			time.Sleep(pollInterval)
 			continue
 		}
 		if isConnected(state) {
 			currentSSID, err := currentSSID()
 			if err != nil {
 				fmt.Printf("Failed to get current SSID: %v\n", err)
-				time.Sleep(pollInterval)
 				continue
 			}
 			if currentSSID == targetSSID {
@@ -215,26 +217,22 @@ func main() {
 					err = connectSSID(targetSSID)
 					if err != nil {
 						fmt.Printf("Failed to connect to SSID %s: %v\n", targetSSID, err)
-						time.Sleep(pollInterval)
 						continue
 					}
 					gatewayIP, err := defaultGatewayIP()
 					if err != nil {
 						fmt.Printf("Failed to get default gateway IP: %v\n", err)
-						time.Sleep(pollInterval)
 						continue
 					}
 					conn, err = dialGateway(gatewayIP, gatewayPort, dialTimeout)
 					if err != nil {
 						fmt.Printf("Failed to connect to gateway %s:%s: %v\n", gatewayIP, gatewayPort, err)
 						diagnoseDialFailure(targetSSID)
-						time.Sleep(pollInterval)
 						continue
 					}
 					secret, err := exec.Command("nmcli", "-s", "-g", "802-11-wireless-security.psk", "connection", "show", targetSSID).Output()
 					if err != nil {
 						fmt.Printf("Failed to get Wi-Fi password for SSID %s: %v\n", targetSSID, err)
-						time.Sleep(pollInterval)
 						continue
 					}
 					conn.Write([]byte(currentSSID + "\n"))
@@ -243,13 +241,11 @@ func main() {
 					err = connectSSID(currentSSID)
 					if err != nil {
 						fmt.Printf("Failed to connect to SSID %s: %v\n", currentSSID, err)
-						time.Sleep(pollInterval)
 						continue
 					}
-					lstenConn, err := net.Listen("tcp", ":27022")
+					lstenConn, err := net.Listen("tcp", ":"+gatewayPort)
 					if err != nil {
-						fmt.Printf("Failed to listen on port 27022: %v\n", err)
-						time.Sleep(pollInterval)
+						fmt.Printf("Failed to listen on port %s: %v\n", gatewayPort, err)
 						continue
 					}
 
@@ -286,7 +282,7 @@ func main() {
 							}(clientConn)
 						}
 					}()
-
+					connectedClientIP := ""
 					select {
 					case clientIP := <-authenticated:
 						connectedClientIP = clientIP
@@ -299,11 +295,40 @@ func main() {
 						continue
 					}
 
-					defer lstenConn.Close()
+					lstenConn.Close()
+					conn, err = net.Dial("tcp", net.JoinHostPort(connectedClientIP, gatewayPort))
+					if err != nil {
+						fmt.Printf("Failed to connect to authenticated client %s:%s: %v\n", connectedClientIP, gatewayPort, err)
+						continue
+					}
 
+					handleConnection(conn)
+					conn = nil
+					continue
 				}
 			}
 
+		} else if !isConnected(state) {
+			if _, err := hasSSID(targetSSID); err != nil {
+				continue
+			}
+			err = connectSSID(targetSSID)
+			if err != nil {
+				fmt.Printf("Failed to connect to SSID %s: %v\n", targetSSID, err)
+				continue
+			}
+			gatewayIP, err := defaultGatewayIP()
+			if err != nil {
+				fmt.Printf("Failed to get default gateway IP: %v\n", err)
+				continue
+			}
+			conn, err = dialGateway(gatewayIP, gatewayPort, dialTimeout)
+			if err != nil {
+				fmt.Printf("Failed to connect to gateway %s:%s: %v\n", gatewayIP, gatewayPort, err)
+				diagnoseDialFailure(targetSSID)
+				continue
+			}
+			handleConnection(conn)
 		}
 
 	}
